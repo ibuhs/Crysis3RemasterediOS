@@ -1,0 +1,281 @@
+diff --git a/dm/games/0100CD3010AE2000/README.md b/dm/games/0100CD3010AE2000/README.md
+index 09ce2f9b..cf41408f 100644
+--- a/dm/games/0100CD3010AE2000/README.md
++++ b/dm/games/0100CD3010AE2000/README.md
+@@ -1,6 +1,13 @@
+ # Crysis 3 Remastered
+ 
+-Switch, `0100CD3010AE2000`, update v262144 (1.3.0), Saber's CryEngine port, SDK 10.8.0, NVN.
++Switch, `0100CD3010AE2000`, Saber's CryEngine port, SDK 10.8.0, NVN. Packed as update v131072 (1.2.0, main `9E1A51ECC69BB047`) since 2026-12-21; what follows "On NX 18" is NXNative's note on v262144 (1.3.0).
++
++## On NX 18, 1.2.0
++
++- `mem_39bit on` and `local_sockets on`, as for Crysis Remastered and Crysis 2 Remastered.
++- [patches.py](patches.py): the frame limiter reads 60 where `sys_maxfps` sets a limit (`main+0x13b24b8`; NX 18 does not stage `ini_defaults.tsv`) and the render period is cut (`main+0x13c6764`): Basic Training at 60.0 fps on a Mac, p99 16.72 ms, 1.8 GB.
++- The menu movie's Render gives its lock up after 100 ms (`main+0x12673b8`), for the stop described under Open.
++- Five cheats as switches in the code, and Moonjump, a pointer chain to the player's vertical velocity (read during a jump on a Mac). Jump is B.
+ 
+ ## Found on this game
+ 
+diff --git a/dm/games/0100CD3010AE2000/game.tsv b/dm/games/0100CD3010AE2000/game.tsv
+index 5df85346..bb642910 100644
+--- a/dm/games/0100CD3010AE2000/game.tsv
++++ b/dm/games/0100CD3010AE2000/game.tsv
+@@ -1,4 +1,4 @@
+-# Crysis 3 Remastered 1.3.0, CryEngine, SDK 10.8.0.
++# Crysis 3 Remastered 1.2.0 (the packed version) and 1.3.0, CryEngine, SDK 10.8.0.
+ # Format: see dm/games/README.md
+ 
+ title_id	0100CD3010AE2000
+@@ -7,9 +7,10 @@ name	Crysis 3 Remastered
+ ipa	Crysis3Remastered.ipa
+ app_category	public.app-category.games
+ 
++build	v131072	1.2.0	main=9e1a51ecc69bb047150961cbe44bceab	sdk=2f08862a30911f87a13b11f7dd0f509d
+ build	v262144	1.3.0	main=53ea0196a4aeb260900e812de7fb0121	sdk=2f08862a30911f87a13b11f7dd0f509d
+-package	v262144
+-shader_versions	v262144
++package	v131072
++shader_versions	v131072
+ 
+ modules	main sdk
+ romfs_marker	c3/videos.pak
+@@ -19,7 +20,7 @@ zip_store	.bmp:.nro:.pak:.tga:.metallib
+ mem_reserve	0x140000000
+ mem_alias	0x78000000
+ mem_stack	0x10000000
+-# (upstream mem_39bit omitted: not supported by NX18 game.py)
++mem_39bit	on
+ app_pool	0xCD500000
+ sys_resource	0x1000000
+ 
+@@ -27,3 +28,5 @@ depth_mode	zero
+ shader_groups	/engine/=engine /c3/=c3 /patch/=patch
+ shader_note	Crysis 3 Remastered shaders
+ tables_from	split
++# CryEngine's single-player game is a server and a client in one process, over local UDP sockets (as Crysis Remastered).
++local_sockets	on
+diff --git a/dm/games/0100CD3010AE2000/patches.py b/dm/games/0100CD3010AE2000/patches.py
+index 6bcf9cdd..7b5aa0ca 100644
+--- a/dm/games/0100CD3010AE2000/patches.py
++++ b/dm/games/0100CD3010AE2000/patches.py
+@@ -1,4 +1,6 @@
+-"""Crysis 3 Remastered: shorten the renderer's independent frame limit."""
++"""Crysis 3 Remastered: shorten the renderer's independent frame limit; on 1.2.0 also the frame limiter, the menu movie's lock given up after 100 ms, and the player's cheats as switches in the game's code."""
++import struct
++from nso_asm import ADRP, B, BL, CBNZW, LDP_POST, STP_PRE
+ 
+ # Keep the low half (0x3958) and change the high half of 0.022f to
+ # 0x3c87 for 16.51 ms. The engine still sleeps for the time remaining.
+@@ -9,7 +11,99 @@ MATCH_CUTS = {'main': [
+      'cuts': [(84, '8896a772', 'e890a772', period)]},
+ ]}
+ 
++# 1.2.0 (v131072, main 9E1A51ECC69BB047). The frame limiter (main+0x13b24a4) reads sys_maxfps and waits for the rest of that frame; engine/config/nx.cfg in the RomFS sets 30. NX 18 does
++# not stage NXNative's ini_defaults.tsv, so the limiter takes 60 wherever the variable asks for a limit; 0 (no limit) stays 0, as in Crysis Remastered and Crysis 2 Remastered
++build_120 = '9e1a51ecc69bb047150961cbe44bceab'
++limit = 'CryEngine frame limiter: 60 FPS instead of sys_maxfps'
++CUTS = {build_120: [
++    (0x13b24b8, 'f503002a', '95078052', limit),      # mov w21,w0 -> mov w21,#60
++    (0x13c6764, '8896a772', 'e890a772', period),     # a build named here gets no MATCH_CUTS: the render period cut
++]}
++
++# Cheats of 1.2.0. An iPhone cannot write into an app's signed code, so each place a cheat changes becomes a branch to a stub that reads the cheat's word on the switch page: 0 runs the
++# game's own instruction, anything else the cheat's. The cheat file (cheats/9E1A51ECC69BB047.txt, packed with --mods) writes 1 to those words and the host clears them when a cheat is off
++# (hle_cheats.c, CHEAT_SW). The sites are those of Patjenova's code cheats for 1.1.0 (CheatsHunter, 1791FFCB4019FCD5), found in 1.2.0 by the original instructions the list gives
++# (+0x362e0 to +0x36c80) and read there. x16 / x17 are saved around a stub
++page = 0x3608000        # the switch page of this build: the cheat file names it
++first = 0x100            # the first cheat's word on it
++names = ('Infinite Health', 'Infinite Suit Energy', 'Infinite Ammo', 'No Reload', 'Super Accuracy')
++slot = {n: i for i, n in enumerate(names)}
++restore = LDP_POST(16, 17, 31, 16)
++
++
++def words(*w): return lambda at, default: [restore, *w]
++
++
++# site: (the game's word, ((cheat, code), ...)); the first cheat that is on runs
++sites = {
++    # SetHealth(x0 actor, s0 new): the player's (byte +0x3d) new health becomes its maximum (+0x44; +0x40 is the current health) when that is set: ldrb w9; cbz; ldr w9; cmp; b.le; fmov s0,w9; the game's mov
++    0x167d6d0: (0x4ea01c08, (('Infinite Health', words(0x3940f409, 0x340000a9, 0xb9404409, 0x7100013f, 0x5400004d, 0x1e270120, 0x4ea01c08)),)),
++    # the engine's god mode of an actor: ldr w20,[g_godMode], 1 instead of the variable (0 for actors other than the player, by the function's own checks)
++    0x176c19c: (0xb9428d14, (('Infinite Health', words(0x52800034)),)),
++    0x1802654: (0x1e283821, (('Infinite Suit Energy', words()),)),                                        # fsub s1,s1,s8: the energy used is not taken off
++    0x731b58: (0x1a94c2c8, (('Infinite Ammo', words(0x52807ce8)),)),                                      # csel w8: the count carried becomes 999
++    0x1933a28: (0xb9000915, (('No Reload', words(0xb9400900, 0x6b15001f, 0x5400004d, 0x2a0003f5, 0xb9000915)),)),   # str w21,[x8,#8]: the magazine only ever goes up (x0 is loaded again right after)
++    0x1926f50: (0xbd402a62, (('Super Accuracy', words(0x1e2703e0, 0xbd002a60, 0x1e2703e2)),)),           # ldr s2,[x19,#0x28]: the spread and its base are 0
++}
++
++
++def cheats(ctx):
++    for at, (orig, variants) in sites.items():
++        ctx.site(at, struct.pack('<I', orig).hex())
++        start = ctx.here(); n = 2 + 2 * len(variants); default = start + 4 * n
++        bodies, pos = [], default + 12
++        for name, code in variants:
++            w = code(pos, default)
++            w.append(B(pos + 4 * len(w), at + 4)); bodies.append((pos, w)); pos += 4 * len(w)
++        ctx.emit(STP_PRE(16, 17, 31, -16)); ctx.emit(ADRP(16, ctx.here(), ctx.state))
++        for (name, _), (to, _) in zip(variants, bodies):
++            ctx.emit(0xb9400211 | (first // 4 + slot[name]) << 10)      # ldr w17,[x16,#the cheat's word]
++            ctx.emit(CBNZW(17, ctx.here(), to))
++        assert ctx.here() == default
++        ctx.emit(restore); ctx.emit(orig); ctx.emit(B(ctx.here(), at + 4))
++        for to, w in bodies:
++            assert ctx.here() == to
++            for x in w: ctx.emit(x)
++        ctx.put(at, [B(at, start)], f'cheat switch: {", ".join(n for n, _ in variants)} (off: the game\'s own instruction)')
++    ctx.cheat_switches(first, len(names), page)
++
++
++# Crysis Remastered and Crysis 2 Remastered stop for good in their menus on a Mac, and NXNative saw it here on 1.3.0 (its notes: once in three fresh saves): the main thread advances the
++# menu's Flash movie with the movie's lock held and waits for the render thread, which waits in the movie's Render (main+0x1267394) for that lock. Render now tries the lock for 100 ms and
++# then leaves this one drawing of the movie out, through its own end (main+0x12674ec, which drops the reference the drawing held)
++menu_lock = "the menu movie's Render gives its lock up after 100 ms"
++lock_mutex, try_lock, sleep_thread = 0x2040a70, 0x2040d60, 0x2040910      # main's imports: nn::os::LockMutex, TryLockMutex, SleepThread
++
++
++def render_lock(ctx):
++    site = 0x12673b8
++    ctx.site(site, struct.pack('<I', BL(site, lock_mutex)).hex())      # bl nn::os::LockMutex; x21 = the mutex
++    start = ctx.here(); loop, got = start + 8, start + 48
++    for w in (0xf81f0ff7, 0x52800c97,                                  # str x23,[sp,#-16]!; mov w23,#100
++              0xaa1503e0, BL(loop + 4, try_lock), 0x37000000 | ((got - loop - 8) // 4) << 5,      # loop: mov x0,x21; bl; tbnz w0,#0,got
++              0xd2884800, 0xf2a001e0, BL(loop + 20, sleep_thread),             # 1,000,000 ns
++              0x710006f7, 0x54000001 | (((loop - (loop + 28)) // 4) & 0x7ffff) << 5,               # subs w23,w23,#1; b.ne loop
++              0xf84107f7, B(start + 44, 0x12674ec),                     # ldr x23,[sp],#16; past the drawing and the unlock
++              0xf84107f7, B(start + 52, site + 4)): ctx.emit(w)         # got: as after LockMutex
++    ctx.put(site, [B(site, start)], menu_lock)
++
++
++def stubs(ctx): cheats(ctx); render_lock(ctx)
++
++
++stubs.switches = True    # the cheats need a switch page (patch_nso.py SW_WANT)
++STUBS = {build_120: stubs}
++
+ BINDING = [
++    {'what': limit, 'now': 'build', 'goal': 'build', 'purpose': 'frame rate',
++     'why': "the rate comes from a file in the game's RomFS, which a build does not change",
++     'checked': "1.2.0 on a Mac: Basic Training at 60.0 fps, p99 16.72 ms (frames 6300-10200)"},
++    {'what': "5 of the player's cheats as switches in the game's code (ctx.cheat_switches; the Cheats page turns them on)", 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
++     'why': 'each changes instructions of one build, as the cheat lists for it do',
++     'checked': "1.2.0 rewritten main: each of the 6 sites run in an emulator with every switch off and with each on, stored values and registers compared (unicorn, 2026-12-21). On a Mac, first mission: a fall that kills without the cheat leaves health at 100; four shots leave 9 of 9 rounds (5 without) and 999 in reserve; the cloak drains no energy. Super Accuracy only in the emulator"},
++    {'what': menu_lock, 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
++     'why': "a lock order fault of the game's own, which a console's timing seems to avoid",
++     'checked': "1.2.0 rewritten main: the stub run in an emulator with the lock free at once, after 1, 37 and 99 tries and never, registers and stack compared (unicorn, 2026-12-21)"},
+     {'what': period, 'now': 'game', 'goal': 'game', 'purpose': 'frame rate',
+      'checked': 'one constructor fingerprint shared by v0 and 1.3.0, timed Basic Training on 1.3.0',
+      'why': 'the renderer limit works together with sys_maxfps in engine/config/nx.cfg. Other CryEngine titles use different settings files or frame periods'},
+diff --git a/dm/games/README.md b/dm/games/README.md
+index 009f2112..c7954c45 100644
+--- a/dm/games/README.md
++++ b/dm/games/README.md
+@@ -603,6 +603,8 @@ One row per profile; the notes are each profile's `README.md`. A game marked **u
+ | `program_of` | In the profile of such a program, the first program's profile. It has a note and no row in the games table. |
+ | `jit_key_data`, `jit_out_code`, `jit_route` | A game whose code comes through `nn::jit`, for the image an iPhone serves it from (`dm/tools/jit_capture.py`): per command, the data bytes that make a request (`4:0-7,24-27`), where its output lists the code's entry points (`4:entries=4,count=0x20004,size=0x20000`), and `jit_route`, a `DM_KEYS` route from a fresh save that the capture plays, for what the game compiles past its boot. |
+ | `mem_map_limit` | `on` / `off` (the default): `MapPhysicalMemory` fails with ResultLimitReached when it would take the process past the application pool (the pool less the used memory `GetInfo` reports), as on Horizon (`hle_svc.c`). Pokémon Legends: Z-A allocates and frees everything it can at startup and the SDK keeps the freed pages mapped until a map fails, then unmaps them and retries; without the limit they stay mapped and the game maps past the pool. Off by default: Ace Attorney Investigations Collection maps a little more than the 1 GB pool its profile reports |
++| `mem_39bit` | `on` / `off` (the default): `on` for a game that keeps tags at bit 39 and above of its pointers (CryEngine's lock-free lists in Crysis 1–3 Remastered keep `pointer & 0x7fffffffff` beside a counter). On the Mac the whole guest block (heap, stacks, alias region) is then placed below 2^39, with the largest alias region of 32, 16, 8, 4 or 2 GB that fits there instead of the console's 64 GB (`hle_svc.c` `reserve_below_2_39`). |
++| `local_sockets` | `on` / `off` (the default): `nn::socket` UDP sockets work between themselves at 127.0.0.1, inside the process (`dm/host/net_local.inc`); no host socket is opened and everything else still fails with `ENETDOWN`. For an engine that uses them offline: CryEngine wakes its network thread through two of them, and without them Crysis Remastered's Start Game returns to the menu |
+ | `stdalloc_cap` | With virtual address memory, the address space `StandardAllocator::Initialize(nullptr, size)` gets when `size` is more than the alias region has room for (`hle_svc.c` "StandardAllocator's address space", a gate the rewriter places by symbol in every `sdk`). Default `0`: the room, the alias region less the regions already made (at least the 62 MB node area) and 256 MB for the regions made after it. Needed when those need more (Absolum's .NET garbage collector takes 1.5 GB after its `malloc`): the NSP script's address region check sets it in a provisional or derived profile from what it measured, and checks a value set by hand. A request that fits is never changed |
+ | `present_interval` | `game` (the default): frames are paced by the present interval the game sets, as on the Switch (a frame presented with interval 2 stays on screen for two display ticks; a game that keeps asking for 2 for a second gets the 30 fps target, and on iOS the display link then runs at 30 Hz; Mario 1.2.1 switches to 2 for single frames after a slow one; Engage asks for 2 on the Switch, and a rewriter cut on its 2.0.0 `main` makes it ask for 1, see `0100A6301214E000/game.tsv`). `display`: one frame per display tick whatever the game asks, which is only right for games whose logic does not count frames (D2R's runs on its own 25 Hz clock; Monster Train 2 asks for 2 and steps by Unity's frame time, so it runs at 60 fps: screenshots at the same moments match at 30 and 60 fps). `DM_PRESENT_INTERVAL=game` / `display` overrides it, also from `Documents/env.txt` |
+ | `present_interval_choice` | `on` / `off` (the default): the launcher offers **Frame rate** 30 fps / 60 fps as `DM_PRESENT_INTERVAL` `game` / `display`, for a game whose logic runs on its own clock (so `display` only shows more frames: checked at both rates, as for `present_interval display`). Not with `fps_target`, which makes its own Frame rate row (`game.py` refuses both) |
+diff --git a/dm/games/game.py b/dm/games/game.py
+index 2b7f1fa8..48746629 100644
+--- a/dm/games/game.py
++++ b/dm/games/game.py
+@@ -358,6 +358,10 @@ def header_one(g):
+     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
+     mml = g.get('mem_map_limit', 'off')   # MapPhysicalMemory refused beyond the application pool, as on Horizon (hle_svc.c): on / off
+     if mml not in ('on', 'off'): sys.exit(f'{g.id}: mem_map_limit must be on or off: {mml}')
++    m39 = g.get('mem_39bit', 'off')   # the game keeps tags at bit 39 and above of its pointers: the Mac keeps the guest block below 2^39 (hle_svc.c)
++    if m39 not in ('on', 'off'): sys.exit(f'{g.id}: mem_39bit must be on or off: {m39}')
++    lso = g.get('local_sockets', 'off')   # UDP sockets at 127.0.0.1 inside the process, for an engine's own threads (net_local.inc): on / off
++    if lso not in ('on', 'off'): sys.exit(f'{g.id}: local_sockets must be on or off: {lso}')
+     sp = g.words('snowdrop_pools', '')   # Snowdrop's large, 512 KB and 64 KB page ranges in MB when the alias region cannot hold 12 GB (hle_svc.c snowdrop_pools; under 4 GB in all)
+     if sp:
+         try:
+@@ -417,6 +421,8 @@ def header_one(g):
+          f'#define DM_GAME_ENV {q(g.get("game_env", ""))}',   # KEY=VALUE pairs getenv answers (hle_os.c; Absolum: .NET's DOTNET_GCRegionRange)
+          f'#define DM_GAME_LAUNCH_PARAM {q(g.get("launch_param", ""))}',   # what oe::TryPopLaunchParameter hands over once (hle_oe.c; a program another program of the application launches: Super Mario 3D All-Stars)
+          f'#define DM_GAME_MEM_MAP_LIMIT {int(mml == "on")}',
++         f'#define DM_GAME_MEM_39BIT {int(m39 == "on")}',
++         f'#define DM_GAME_LOCAL_SOCKETS {int(lso == "on")}',
+          f'#define DM_GAME_STDALLOC_CAP {int(g.get("stdalloc_cap", "0"), 0):#x}ull',   # StandardAllocator's address space with virtual address memory (hle_svc.c); 0 = what the alias region has room for
+          f'#define DM_GAME_SNOWDROP_LARGE {sp_mb[0] << 20:#x}ull',   # Snowdrop three-pool compact layout in bytes when alias_room() < 12 GB (hle_svc.c snowdrop_pools)
+          f'#define DM_GAME_SNOWDROP_512K {sp_mb[1] << 20:#x}ull',
+diff --git a/dm/tools/docs_patches.py b/dm/tools/docs_patches.py
+index d97d73c5..babb87b1 100644
+--- a/dm/tools/docs_patches.py
++++ b/dm/tools/docs_patches.py
+@@ -156,6 +156,10 @@ SWITCH_BINDING = [
+     ('draw_barriers', '', {'what': 'draw passes ordered by the game\'s own barriers', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate', 'why': f'what NVN specifies: {DEFAULT_SOON}'}),
+     ('signal_events', '', {'what': 'GPU event signals end their command node (split; node, one Metal submission per node, is the default)', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
+      'why': 'a fallback for a game that needs an event published as soon as the work before it completes; no game sets it: the key could go'}),
++    ('mem_39bit', '', {'what': "guest block kept below 2^39 on Mac", 'now': 'game', 'goal': 'game', 'purpose': 'address space',
++     'why': "the game tags pointer bits 39 and above (`pointer & 0x7fffffffff`); macOS 27's VM layout cannot fit a 64 GB alias region below 2^39, so affected profiles opt into the largest alias region that fits there"}),
++    ('local_sockets', '', {'what': 'UDP sockets inside the process', 'now': 'game', 'goal': 'host', 'purpose': 'network',
++     'why': 'sockets at 127.0.0.1 work on a console with no network; per game until games that now take the failing branch were checked with them'}),
+     ('mem_map_limit', '', {'what': 'MapPhysicalMemory limited to the application pool', 'now': 'game', 'goal': 'host', 'purpose': 'memory',
+      'why': "Horizon's limit; off by default because Ace Attorney Investigations Collection maps a little more than its profile's 1 GB pool, which is the thing to fix"}),
+     ('alloc_big_align', '', {'what': "StandardAllocator blocks of 64 KB and more aligned to 64 KB", 'now': 'game', 'goal': 'host', 'purpose': 'memory',
+diff --git a/dm/tools/tests/test_game_profile.py b/dm/tools/tests/test_game_profile.py
+index 4d92252d..87043b97 100644
+--- a/dm/tools/tests/test_game_profile.py
++++ b/dm/tools/tests/test_game_profile.py
+@@ -137,6 +137,30 @@ class PresentTrim(unittest.TestCase):   # DM_PRESENT_TRIM's K by default (nvn_mt
+         self.assertIn('0400486024DEC000', on)
+ 
+ 
++class Mem39bit(unittest.TestCase):   # the Mac keeps the guest block below 2^39 for a game that tags its pointers' bits 39 and above (hle_svc.c reserve_below_2_39, loader.c undo_alias_cuts)
++    def test_values(self):
++        for rows, want in (('', '0'), ('mem_39bit\ton\n', '1'), ('mem_39bit\toff\n', '0')):
++            with tempfile.TemporaryDirectory() as d:
++                Path(d, ID).mkdir()
++                (Path(d, ID) / 'game.tsv').write_text(TSV + rows)
++                subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, check=True, capture_output=True)
++                self.assertIn(f'#define DM_GAME_MEM_39BIT {want}', (Path(d, ID) / 'game.h').read_text().splitlines())
++        rc, out = header('mem_39bit\tmaybe\n')
++        self.assertNotEqual(rc, 0); self.assertIn('mem_39bit must be on or off: maybe', out)
++
++
++class LocalSockets(unittest.TestCase):   # UDP sockets inside the process, for an engine's own threads (dm/host/net_local.inc)
++    def test_values(self):
++        for rows, want in (('', '0'), ('local_sockets\ton\n', '1'), ('local_sockets\toff\n', '0')):
++            with tempfile.TemporaryDirectory() as d:
++                Path(d, ID).mkdir()
++                (Path(d, ID) / 'game.tsv').write_text(TSV + rows)
++                subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, check=True, capture_output=True)
++                self.assertIn(f'#define DM_GAME_LOCAL_SOCKETS {want}', (Path(d, ID) / 'game.h').read_text().splitlines())
++        rc, out = header('local_sockets\tmaybe\n')
++        self.assertNotEqual(rc, 0); self.assertIn('local_sockets must be on or off: maybe', out)
++
++
+ class MovieRestart(unittest.TestCase):   # a VideoToolbox movie session iOS invalidated in the background restarted at the next key frame (hle_movie.c movie_vt_restart; DM_MOVIE_RESTART overrides)
+     def macro(self, rows, gid=None):
+         with tempfile.TemporaryDirectory() as d:
+diff --git a/docs/agents/symptoms.md b/docs/agents/symptoms.md
+index 786c0fba..3d5ef58a 100644
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -1473,6 +1473,7 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - `regress.py` waits for other jobs to end while the only reported jobs are sleeping `MSBuild.dll /nodemode:1 /nodeReuse:true` workers using 0% CPU. → [Idle MSBuild workers block regression measurements](../reference/shaders.md#idle-msbuild-workers-block-regression-measurements)
+ - `[RED] render pipeline (vertex … fragment …) not built, the system compiler service crashed (… XPC_ERROR_CONNECTION_INTERRUPTED …)`; that pipeline's draws are missing for 30 frames, or for the rest of the run after `crashed on it 4 times in a row`. → [A pipeline the compiler service crashed on](../reference/shaders.md#a-pipeline-the-compiler-service-crashed-on)
+ - SPIRV-Cross can't parse the SPIR-V (`nullptr` exception). → [SPIRV-Cross parse failures](../reference/shaders.md#spirv-cross-parse-failures)
++- the split reports `[RED] N file(s) could not be read` with `BadZipFile: File name in directory 'config/CVarGroups/sys_spec_Full.cfg' and header b'config\\CVarGroups\\sys_spec_Full.cfg' differ`, for nearly every `.pak` in RomFS, and finds a few dozen shaders (`main`'s): Crysis 2 Remastered, 22. → [CryEngine's CPCK shader caches in backslash-named `.pak` archives](../reference/shaders.md#cryengines-cpck-shader-caches-in-backslash-named-pak-archives)
+ - `Fragment input(s) user(locnN) mismatching vertex shader output type(s) or not written by vertex shader` and the draw is skipped; the host reports `[RED] failed to create render pipeline (vertex … fragment …)`. Offline packing fails with `pso_offline: metal-tt failed` for the same reason. → [Pixel shader inputs the vertex shader does not write](../reference/shaders.md#pixel-shader-inputs-the-vertex-shader-does-not-write)
+ - `[RED] task / mesh pipeline: task - mesh … fragment …: … is not found in the output from the previous stage`, and the mesh draws of that program are skipped. Ocarina of Time's foliage: the point meshes `3a6340a04bf09797` and `a203347bb7bdbd03` write only a point size and a position, while their pixel shaders (`2a7c48d595feaaeb`, `cd609edc78b467d8`) read generic attribute 5 (pull request #1590). → [Pixel shader inputs the mesh shader does not write](../reference/shaders.md#pixel-shader-inputs-the-mesh-shader-does-not-write)
+ - `depth mode changed after N vertex shaders were loaded` (before: `[RED] … they keep the old convention`), then whole scenes, characters or terrain missing or clipped, as their depth falls outside the range: the game set `nvnDeviceSetDepthMode` after it had drawn. → [Programs resolved before a depth mode change](../reference/shaders.md#programs-resolved-before-a-depth-mode-change)
+diff --git a/docs/reference/shaders.md b/docs/reference/shaders.md
+index 8c89524a..87d2f9e7 100644
+--- a/docs/reference/shaders.md
++++ b/docs/reference/shaders.md
+@@ -898,7 +898,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
+ - **Symptom:** the split reports `[RED] N file(s) could not be read` with `BadZipFile: File name in directory 'config/CVarGroups/sys_spec_Full.cfg' and header b'config\\CVarGroups\\sys_spec_Full.cfg' differ`, for nearly every `.pak` in RomFS, and finds a few dozen shaders (`main`'s): Crysis 2 Remastered, 22.
+ - **Cause:** CryEngine's `.pak` files are zip archives whose central directory names members with slashes and whose local headers spell the same names with backslashes; `zipfile` refuses the mismatch for every member it reads. The shaders are in the shader cache files (`shadercache/nx/cgpshaders/*.fxcb`, `cgvshaders/*.fxcb`, in `engine/shadercache*.pak`, `shadersbin.pak` and each level's `levelshadercache.pak`): `CPCK`, u32 version 10, u32 entry count, u32 directory offset, the entries, then the directory at the file's end (12 bytes an entry: u32 name hash, u32 size in the low 24 bits with 0x80 in the top byte for a compressed entry, u32 offset). A compressed entry is a u32 decoded size and CryEngine's LZSS (Okumura's: a flag byte per 8 items, a set bit a literal, else a 12-bit ring position and a 4-bit length + 3, in a 4 KB ring written from 4078 on and filled with spaces, 0x20, at the start: a record's first references reach ring bytes nothing wrote yet, and a decoder that starts from zeros gives 0x00 there, a shader with another key that the game's own copy never matches — control +0x0c and +0x70c on most vertex shaders, one byte of the code on Crysis 3 Remastered's colour chart shader, whose skipped draw left the colour grading table all zero and the 3D picture black under an intact HUD). Each entry is one shader as a bare GLSLC record, in no BNSH: a 0x6c-byte lead-in, the code area (magic 0x12345678), then the control section (0x98761234), the code area as long as the control section's +0x704. The caches' `lookupdata.bin` also starts with `CPCK` and version 10 but has no such directory.
+ - **Fix:** `zip_member` reads a member whose local header names it with backslashes where the directory has slashes (`local_zip_member`: the names compared with the separators made equal, stored or Deflate, the size and the CRC checked), and `scan_blob` reads a `CPCK` file whose directory ends the file (`cpck_shaders`, `cry_lzss`; another `CPCK` file gives no shaders), each entry's control section and the code area before it checked as any GLSLC stage. Loose `CPCK` files also enter `scan_blob` before the generic prefilter. The engine pairs vertex and pixel shaders per draw, so the entries are single-stage programs (`SINGLE_STAGE`, [Pixel shader inputs the vertex shader does not write](#pixel-shader-inputs-the-vertex-shader-does-not-write)): without the cover, Crysis 2 Remastered's HDR final-scene and stars pipelines did not link. `dm/tools/tests/test_split_cpck.py` covers the archive names, the ring's fill and the records with synthetic bytes. A `.raw` member whose CRC is wrong although its stream reaches its end, and which holds no NVN magic, is left out with a note (`zip_bad_crc_member`): eight terrain tiles of Crysis Remastered 1.8.0. Crysis 2 Remastered 1.3.0: 22 → 9,016 shaders, no file unreadable; Crysis 3 Remastered 1.3.0: 3,149, every one translated, and no shader missing from boot through its tutorial level.
+-- **Found on:** Crysis 2 Remastered (1.3.0) and Crysis 3 Remastered (0100CD3010AE2000, provisional profile), Saber's Switch ports, SDK 10.8. [Crysis Remastered](../../dm/games/0100E66010ADE000/README.md) (1.8.0) uses the same archives and caches.
++- **Found on:** Crysis 2 Remastered (1.3.0) and Crysis 3 Remastered (0100CD3010AE2000, provisional profile), Saber's Switch ports, SDK 10.8. Crysis Remastered (1.8.0) uses the same archives and caches.
+ 
+ ### Pixel shader inputs the vertex shader does not write
+ 
