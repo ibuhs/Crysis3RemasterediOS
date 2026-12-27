@@ -8,7 +8,7 @@ What each problem looks like, why it happens, what fixes it, and how that was ch
 | Engine | Saber Interactive's Switch version of CryEngine, with NVN graphics |
 | Starting point | NX 18 has a profile for the game, made by [NXNative](https://github.com/seedds/nxnative) on update 1.3.0. The shader reader and the in-app network come from [CrysisRemasterediOS](https://github.com/ibuhs/CrysisRemasterediOS) |
 
-**Contents:** [1 60 FPS](#1-from-30-to-60-fps) · [2 Cheats](#2-cheats-in-signed-code) · [3 The menu freeze](#3-a-freeze-in-the-menus) · [4 Pointers](#4-pointers-with-a-counter-in-them) · [5 Shaders and the network](#5-shaders-and-the-network) · [6 Shared fixes](#6-fixes-shared-with-other-games) · [Known issues](#known-issues)
+**Contents:** [1 60 FPS](#1-from-30-to-60-fps) · [2 Cheats](#2-cheats-in-signed-code) · [3 The menu freeze](#3-a-freeze-in-the-menus) · [4 Pointers](#4-pointers-with-a-counter-in-them) · [5 Shaders and the network](#5-shaders-and-the-network) · [6 Shared fixes](#6-fixes-shared-with-other-games) · [7 Locks given back too early](#7-locks-given-back-too-early) · [Known issues](#known-issues)
 
 ## 1. From 30 to 60 FPS
 
@@ -50,6 +50,16 @@ Both come unchanged from [CrysisRemasterediOS](https://github.com/ibuhs/CrysisRe
 ## 6. Fixes shared with other games
 
 Patches 0001 and 0002 are the same in every NX 18 port made this way: the built-in cheats, and the engine fixes from [HogwartsiOS](https://github.com/ibuhs/HogwartsiOS). Crysis 3 did not need the second set, but the app was built and played with it.
+
+## 7. Locks given back too early
+
+- **Symptom:** a crash in the middle of play. It happened in [Crysis Remastered](https://github.com/ibuhs/CrysisRemasterediOS) and was **not seen in this game**; its allocator was checked because of it and has the same fault.
+- **Cause:** CryEngine takes a lock properly but gives it back with an ordinary write. On the iPhone's processor another core may see that write *before* the data the lock protects; the Switch's processor did not show it. The engine's memory allocator could then hand the same block to two threads, and one overwrote the other.
+- **Fix:** every such write now waits behind a memory barrier: 341 places in 132 functions, found by [`lock_release.py`](../patches/0005-locks.patch). The build stops if it finds a different number.
+- **Checked by:** running the game's own allocator on a Mac from 2 to 6 threads. Without the barriers a block still in use was handed out again in 10 of 11 runs, with them in none of 5. The game was then played on a Mac through two level changes and four clean quits.
+- **Patch:** [0005](../patches/0005-locks.patch)
+
+This fix was made for the game [inside Xenith](https://github.com/ibuhs/Xenith/blob/main/switch/nx18/README.md) on an iPhone Duo. The patch here gives the same game code, byte for byte; the separate app has not been played with it yet.
 
 ## Known issues
 

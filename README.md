@@ -62,12 +62,17 @@ Each problem is written up with its symptom, cause and test in **[docs/FIXES.md]
 | 3 | The menu could freeze | Two threads waiting for each other | [0004](patches/0004-crysis-3-profile.patch) |
 | 4 | Pointers with a counter in them | CryEngine only handles addresses below 2³⁹ | [0004](patches/0004-crysis-3-profile.patch) |
 | 5 | Shaders and the in-game network | The same CryEngine as Crysis Remastered | [0003](patches/0003-crysis-shader-caches-and-local-sockets.patch) |
+| 6 | The game could close in the middle of play | The engine's locks were given back too early for the iPhone's processor | [0005](patches/0005-locks.patch) |
 
 ### A cheat that passed its test and still didn't work
 
 The first version of Infinite Health did exactly what its test asked. In the game, a long fall still ended with **Health critical**. The code it changed sets a character's *maximum* health, and the test had made the same mix-up.
 
 So three copies of the game took the same fall from 13 metres. Without a cheat the player died. With the corrected one, health stayed at 100 from start to finish.
+
+## Inside Xenith
+
+The game can also be built as a part of [Xenith](https://github.com/ibuhs/Xenith), with its library, drawn controllers and backups instead of an app of its own: [how to](https://github.com/ibuhs/Xenith/blob/main/switch/nx18/README.md).
 
 ## Getting started
 

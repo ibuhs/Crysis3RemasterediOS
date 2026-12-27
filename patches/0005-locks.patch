@@ -1,0 +1,161 @@
+diff --git a/dm/games/0100CD3010AE2000/patches.py b/dm/games/0100CD3010AE2000/patches.py
+index 7b5aa0ca..96cdf46b 100644
+--- a/dm/games/0100CD3010AE2000/patches.py
++++ b/dm/games/0100CD3010AE2000/patches.py
+@@ -1,5 +1,6 @@
+ """Crysis 3 Remastered: shorten the renderer's independent frame limit; on 1.2.0 also the frame limiter, the menu movie's lock given up after 100 ms, and the player's cheats as switches in the game's code."""
+ import struct
++import lock_release
+ from nso_asm import ADRP, B, BL, CBNZW, LDP_POST, STP_PRE
+ 
+ # Keep the low half (0x3958) and change the high half of 0.022f to
+@@ -88,7 +89,12 @@ def render_lock(ctx):
+     ctx.put(site, [B(site, start)], menu_lock)
+ 
+ 
+-def stubs(ctx): cheats(ctx); render_lock(ctx)
++# The engine's locks are released by plain stores (lock_release.py; the crash of Crysis Remastered on an iPhone, 2026-12-26). This game's small-block allocator (main+0x11f7a90, main+0x11f8f50)
++# has them too. lock_sites = the functions of the build that take such a lock, and their stores of zero
++lock_sites = (132, 341)
++
++
++def stubs(ctx): cheats(ctx); render_lock(ctx); lock_release.order(ctx, *lock_sites)
+ 
+ 
+ stubs.switches = True    # the cheats need a switch page (patch_nso.py SW_WANT)
+@@ -101,6 +107,9 @@ BINDING = [
+     {'what': "5 of the player's cheats as switches in the game's code (ctx.cheat_switches; the Cheats page turns them on)", 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
+      'why': 'each changes instructions of one build, as the cheat lists for it do',
+      'checked': "1.2.0 rewritten main: each of the 6 sites run in an emulator with every switch off and with each on, stored values and registers compared (unicorn, 2026-12-21). On a Mac, first mission: a fall that kills without the cheat leaves health at 100; four shots leave 9 of 9 rounds (5 without) and 999 in reserve; the cloak drains no energy. Super Accuracy only in the emulator"},
++    {'what': lock_release.why, 'now': 'build', 'goal': 'engine', 'purpose': 'runtime',
++     'why': "CryEngine releases its test-and-set locks with a plain store, which Apple's cores may show before what the lock protects (132 functions, 341 stores); the same allocator as in Crysis Remastered 1.8.0, which crashed there on an iPhone",
++     'checked': "1.2.0 rewritten main on a Mac, 2026-12-26: the game's own allocator (main+0x11f7a90, main+0x11f8f50) called by 2 to 6 threads hands out a block twice within seconds without the barriers, never with them"},
+     {'what': menu_lock, 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
+      'why': "a lock order fault of the game's own, which a console's timing seems to avoid",
+      'checked': "1.2.0 rewritten main: the stub run in an emulator with the lock free at once, after 1, 37 and 99 tries and never, registers and stack compared (unicorn, 2026-12-21)"},
+diff --git a/dm/tools/lock_release.py b/dm/tools/lock_release.py
+new file mode 100644
+index 00000000..235b8a63
+--- /dev/null
++++ b/dm/tools/lock_release.py
+@@ -0,0 +1,46 @@
++"""Locks of the game's own that are released by a plain store (CryEngine's test-and-set locks): the release gets a barrier.
++
++A lock is taken by an exclusive pair (ldxr; cbnz or cmp / b.ne; stxr, which the rewriter turns into ldaxr / stlxr) and released with `str wzr, [lock]`. Armv8 lets another core see that store before
++the stores the lock protects. The Switch's Cortex-A57 did not show it, Apple's cores do: Crysis Remastered's small-block allocator (main+0x260e560) then gave one free block to two threads within
++0.1 to 2 s when four threads of a Mac ran the game's own code, never with the barrier. A STUBS function calls order(ctx, functions, stores): every plain 32-bit store of zero in a function that takes such
++a lock runs behind `dmb ish`, in the patch area. Not only the releases: which store is one cannot be told for every lock, and a barrier only removes outcomes. Not covered: a lock released in another
++function than the one that takes it, and one released by a store of a register."""
++import bisect
++import struct
++from nso_asm import B
++
++DMB_ISH = 0xD5033BBF
++why = "CryEngine lock: what it protects is visible before its release (a plain store; Apple's cores reorder it)"
++
++
++def takes_lock(w, i):
++    """Is w[i] a 32-bit exclusive load whose value is tested before a store exclusive of the same address, or swapped with another?"""
++    a, b, c, d = (w[i:i + 4] + (0, 0, 0))[:4]
++    if a & 0xFFFF7C00 != 0x885F7C00: return False
++    rt, rn = a & 31, a >> 5 & 31
++    stores = lambda x: x & 0xFFE07C00 == 0x88007C00 and x >> 5 & 31 == rn
++    if b & 0xFF00001F == 0x35000000 | rt: return stores(c)                                             # cbnz wT
++    if b & 0xFF20FC1F == 0x6B00001F and rt in (b >> 5 & 31, b >> 16 & 31) or b & 0xFF0003FF == 0x7100001F | rt << 5:
++        return c & 0xFF00001F == 0x54000001 and stores(d)                                              # cmp wT; b.ne
++    return stores(b) and b & 31 != rt                                                                  # a swap
++
++
++def sites(w, starts):
++    """(functions that take a lock, their plain 32-bit stores of zero), as byte offsets; w = the text's words, starts = the sorted starts of its functions."""
++    fns = sorted({bisect.bisect_right(starts, 4 * i) - 1 for i, x in enumerate(w) if x & 0xFFFF7C00 == 0x885F7C00 and takes_lock(w, i)} - {-1})
++    out = []
++    for f in fns:
++        for o in range(starts[f], starts[f + 1] if f + 1 < len(starts) else 4 * len(w), 4):
++            x = w[o // 4]
++            if x & 0xFFC0001F == 0xB900001F and x >> 5 & 31 not in (18, 31): out.append(o)             # str wzr,[xN,#n]; not on the stack, and x18's are rewritten
++    return [starts[f] for f in fns], out
++
++
++def order(ctx, functions, stores):
++    if not hasattr(ctx, 'starts'): return      # docs_patches.py lists the stubs without a main's text; the patch file's BINDING names this one
++    w = tuple(ctx.orig_words(0, ctx.text_end // 4)); fns, found = sites(w, ctx.starts)
++    assert (len(fns), len(found)) == (functions, stores), f'lock releases: {len(fns)} functions and {len(found)} stores, checked with {functions} and {stores}'
++    for o in found:
++        ctx.site(o, struct.pack('<I', w[o // 4]).hex()); at = ctx.here()
++        for x in (DMB_ISH, w[o // 4], B(at + 8, o + 4)): ctx.emit(x)
++        ctx.put(o, [B(o, at)], why)
+diff --git a/dm/tools/patch_nso.py b/dm/tools/patch_nso.py
+index c3defb2c..b2e45b31 100644
+--- a/dm/tools/patch_nso.py
++++ b/dm/tools/patch_nso.py
+@@ -2721,7 +2721,8 @@ if BUILD_ID in STUBS:
+                                base=0, others={}, found=None, fps_ready=False,
+                                unity_qs=UNITY_FPS.get('qs'), unity_target=UNITY_FPS.get('target'), ue_cvars=UE_CVARS,
+                                render_scale=RENDER_SCALE, capabilities=FS_CAPABILITIES,
+-                               orig_words=lambda off, n: list(struct.unpack_from(f'<{n}I', ORIG_TEXT, off)))
++                               orig_words=lambda off, n: list(struct.unpack_from(f'<{n}I', ORIG_TEXT, off)),
++                               starts=starts, text_end=TEXT_END)   # the text's functions, for a stub that reviews all of them (lock_release.py)
+     STUBS[BUILD_ID](st)
+     assert FS_STATE_OFF or not (st.render_scale or (st.capabilities - {'CAMERA_ASPECT'})), 'frame controls require an installed frame step'
+     assert 'CAMERA_ASPECT' not in st.capabilities or (FS_STATE_OFF or SW_STATE_OFF), 'CAMERA_ASPECT requires a state or switch page (switches = True)'
+diff --git a/dm/tools/tests/test_lock_release.py b/dm/tools/tests/test_lock_release.py
+new file mode 100644
+index 00000000..ec1fdb45
+--- /dev/null
++++ b/dm/tools/tests/test_lock_release.py
+@@ -0,0 +1,54 @@
++"""lock_release.py: which stores of zero get a barrier, and what the patch area holds for them."""
++from pathlib import Path
++import struct
++import sys
++import types
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++import lock_release as lr
++from nso_asm import B
++
++NOP, RET = 0xd503201f, 0xd65f03c0
++LDXR, STXR = 0x885f7ec9, 0x88097ec8                  # ldxr w9,[x22]; stxr w9,w8,[x22]
++CBNZ = 0x35000049                                     # cbnz w9,+8
++ZERO, ZERO_FIELD = 0xb90002df, 0xb90012df             # str wzr,[x22]; str wzr,[x22,#0x10]
++TAKE = [LDXR, CBNZ, STXR, 0x35ffffa9]
++
++
++class LockRelease(unittest.TestCase):
++    def find(self, *functions):
++        w = []; starts = []
++        for f in functions: starts.append(4 * len(w)); w += f
++        return lr.sites(tuple(w), starts)
++
++    def test_stores_of_a_function_that_takes_a_lock(self):
++        self.assertEqual(self.find([NOP, ZERO, RET], TAKE + [ZERO, ZERO_FIELD, RET], [ZERO, RET]), ([12], [28, 32]))
++
++    def test_the_ordered_pair_is_the_same(self):
++        self.assertEqual(self.find([LDXR | 0x8000, CBNZ, STXR | 0x8000, 0x35ffffa9, ZERO, RET]), ([0], [16]))
++
++    def test_other_ways_to_take_a_lock(self):
++        compare = [LDXR, 0x7100013f, 0x54000061, STXR]      # cmp w9,#0; b.ne
++        register = [LDXR, 0x6b1f013f, 0x54000061, STXR]     # cmp w9,wzr; b.ne
++        swap = [LDXR, 0x880a7ec8, 0x35ffffca]               # stxr w10,w8,[x22]; cbnz w10
++        for take in (compare, register, swap): self.assertEqual(self.find(take + [ZERO, RET]), ([0], [4 * len(take)]))
++
++    def test_a_counter_is_no_lock(self):
++        self.assertEqual(self.find([LDXR, 0x11000529, 0x880a7ec9, 0x35ffffaa, ZERO, RET]), ([], []))       # add w9,w9,#1
++
++    def test_what_is_left_alone(self):
++        self.assertEqual(self.find(TAKE + [0xb90003ff, 0xb900025f, 0xb90002c8, 0xf90002df, 0x390002df, RET]), ([0], []))   # the stack, x18, a register, 64 bits, a byte
++
++    def test_the_patch_area(self):
++        w = TAKE + [ZERO, ZERO_FIELD, RET]; area, put, checked = [], {}, {}
++        ctx = types.SimpleNamespace(text_end=4 * len(w), starts=[0], orig_words=lambda o, n: w[o // 4:o // 4 + n], here=lambda: 0x1000 + 4 * len(area), emit=area.append,
++                                    site=checked.__setitem__, put=lambda o, words, why: put.__setitem__(o, words))
++        with self.assertRaises(AssertionError): lr.order(ctx, 1, 3)
++        lr.order(ctx, 1, 2)
++        self.assertEqual(checked, {16: struct.pack('<I', ZERO).hex(), 20: struct.pack('<I', ZERO_FIELD).hex()})
++        self.assertEqual(put, {16: [B(16, 0x1000)], 20: [B(20, 0x100c)]})
++        self.assertEqual(area, [lr.DMB_ISH, ZERO, B(0x1008, 20), lr.DMB_ISH, ZERO_FIELD, B(0x1014, 24)])
++
++
++if __name__ == '__main__': unittest.main()
